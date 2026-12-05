@@ -69,18 +69,28 @@ function Store:Read(mo, day, idx)
     local opt = snap.optimistic
     local optActive = opt and (now - opt.setAt) < 15
     local pName = UnitName("player") or ""
-    local pFull = pName .. "-" .. (GetRealmName() or "")
+    local pRealm = GetRealmName() or ""
+    local pFull = (pRealm ~= "") and (pName .. "-" .. pRealm) or pName   -- Forever: realm blank
     local _, classFile = UnitClass("player")
-    -- EventGetInvite is SecretInChatMessagingLockdown: never compare a secret name.
-    local function isSelf(name)
-        if name == nil or (issecretvalue and issecretvalue(name)) then return false end
+    local pGuid = UnitGUID("player")
+    -- EventGetInvite is SecretInChatMessagingLockdown: never compare a secret value.
+    -- The game's own inviteIsMine / guid first: on WoW Forever the roster says "Vede Tinkerline"
+    -- while UnitName is "Vede" and GetRealmName() is blank, so a name match missed the player
+    -- and a second "Vede-" row was added (seen 2026-12-05).
+    local function clean(v) return v ~= nil and not (issecretvalue and issecretvalue(v)) end
+    local function isSelf(inv)
+        if type(inv) ~= "table" then return false end
+        if clean(inv.inviteIsMine) and inv.inviteIsMine then return true end
+        if clean(inv.guid) and pGuid and inv.guid == pGuid then return true end
+        local name = inv.name
+        if not clean(name) then return false end
         return name == pName or name == pFull
     end
 
     local foundSelf = false
     for _, inv in ipairs(snap.invites or {}) do
         local copy = _shallowCopy(inv)
-        if optActive and isSelf(copy.name) then
+        if optActive and isSelf(copy) then
             copy.inviteStatus = opt.value
             copy.isOptimistic = true
             foundSelf = true
@@ -112,7 +122,7 @@ function Store:Read(mo, day, idx)
         if positive then
             local hasSelf = false
             for _, inv in ipairs(view.invites) do
-                if isSelf(inv.name) then
+                if isSelf(inv) then
                     hasSelf = true
                     break
                 end

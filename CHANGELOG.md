@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.16] — 2026-12-05
+
+Every fix below was found by testing on WoW Forever and retail.
+
+- **Fixed: editing an event saved nothing.** You saw "Event updated", but the event kept its old time and settings. Edit now saves on the first click.
+- **Fixed: the first Edit click said "Couldn't load event for editing".** It opens on the first click now.
+- **Fixed: editing an event made in another time zone moved it.** Saving it unchanged shifted it by the gap between the zones. Edit now shows the time in the event's own zone.
+- **Fixed: "Paste here" in "My time" could land a day off.** The copy now lands on the day you picked.
+- **Fixed: events showed a day late in "My time".** A raid at 12:00 AM server time on the 9th is 11:00 PM on the 8th if you're an hour behind the realm, but it showed on the 9th as "11:00PM". Events now sit on their date in your time, in the month view and in the VoidHub window's calendar pages.
+- **Fixed: the event's type is kept.** A Raid event named "VoidCal test" showed as a Guild Event, and Edit re-saved it as one. The category now comes from the type you picked. "Guild Event" is saved as a meeting, so it comes back as a Guild Event too.
+- **Fixed (WoW Forever): you were listed twice on your own events.** The second row was "Vede-" with "(pending)", and the class count doubled.
+- **Fixed: "Cross-region:" showed on your own realm's events.** On Forever the line was blank. It now shows only for an event made on a realm in another region.
+- **WoW Forever:** event tips say "Raid", not "Normal Raid". Forever has no raid difficulties.
+- **The Edit window's button says "Save"**, not "Create Event".
+- **A long event title cut short by other addons' buttons** shows in full when you hover it.
+- **VoidHub window:**
+  - The month view's "+N more" no longer hides under the third event.
+  - The Start page's next event shows its time and skips events that already started today.
+  - Holidays already under way say "Running now".
+
 ## [0.2.15] — 2026-12-03
 
 - **VoidHub window:** VoidDungeon is listed as part of VoidMap now (it moved into VoidMap 0.4.0).

@@ -305,19 +305,17 @@ function Reminders:Reschedule()
     local nowCal = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime()
     if not nowCal then return end
     local todayDay = nowCal.monthDay or 1
-    -- The API month is shared with the grid/detail views (their stored offsets
-    -- are relative to it); remember it so the walk below can put it back.
-    local origMonth = C_Calendar and C_Calendar.GetMonthInfo and C_Calendar.GetMonthInfo(0)
+    -- Never move the calendar API's month here: SetAbsMonth closed whatever event was open, so an
+    -- Edit window opened before this 5-minute sweep (or the reminder save right after an edit)
+    -- saved nothing / asked for a second Save (seen 2026-12-05). API offsets count from the API's
+    -- selected month, so read this month and the next by their offset from it (the client keeps the
+    -- months around the selected one; if the grid is far away, the next sweep catches up).
+    local apiMonth = C_Calendar and C_Calendar.GetMonthInfo and C_Calendar.GetMonthInfo(0)
+    if not (apiMonth and apiMonth.month and apiMonth.year) then return end
+    local base = (nowCal.year * 12 + nowCal.month) - (apiMonth.year * 12 + apiMonth.month)
 
     for monthOffset = 0, 1 do
-        -- API offsets count from the API's selected month: once SetAbsMonth has moved
-        -- it to the target month, query with 0 (monthOffset again read the month after).
-        local q = monthOffset
-        if C_Calendar and C_Calendar.SetAbsMonth then
-            local tm, ty = nowCal.month + monthOffset, nowCal.year
-            while tm > 12 do tm, ty = tm - 12, ty + 1 end
-            if pcall(C_Calendar.SetAbsMonth, tm, ty) then q = 0 end
-        end
+        local q = base + monthOffset
         local mInfo = C_Calendar and C_Calendar.GetMonthInfo and C_Calendar.GetMonthInfo(q)
         local numDays = mInfo and mInfo.numDays or 31
         local firstDay = (monthOffset == 0) and todayDay or 1
@@ -370,12 +368,6 @@ function Reminders:Reschedule()
                     end
                 end
             end
-        end
-    end
-    if origMonth and origMonth.month and origMonth.year and C_Calendar.SetAbsMonth then
-        local cur = C_Calendar.GetMonthInfo(0)
-        if not (cur and cur.month == origMonth.month and cur.year == origMonth.year) then
-            pcall(C_Calendar.SetAbsMonth, origMonth.month, origMonth.year)
         end
     end
     dbg("Reminders rescheduled: %d timers active", #scheduledTimers)
@@ -449,9 +441,16 @@ function Reminders:Init()
     -- accepted by other people without polling the API every 10s.
     local f = CreateFrame("Frame")
     f:RegisterEvent("PLAYER_ENTERING_WORLD")
+    -- Safe again since 2026-12-05: Reschedule no longer calls SetAbsMonth (that fired this event, the
+    -- loop described above). Needed: a save reschedules at once, while the calendar still has the
+    -- event's OLD time; the new time arrives with this event. Without it a reminder for an event made
+    -- or moved to within the next few minutes waited for the 5-minute sweep and could be missed.
+    f:RegisterEvent("CALENDAR_UPDATE_EVENT_LIST")
     f:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_ENTERING_WORLD" then
             ScheduleReschedule(8)
+        elseif event == "CALENDAR_UPDATE_EVENT_LIST" then
+            ScheduleReschedule(2)   -- debounced: one run per burst
         end
     end)
     -- Periodic background reschedule, every 5 min. Self-disables if the

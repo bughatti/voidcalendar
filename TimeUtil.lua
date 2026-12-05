@@ -124,14 +124,40 @@ end
 
 -- Convert a server-side calendar event into a true UTC Unix timestamp.
 -- Display with date("*t", ...) to get player-local view.
+-- Seconds since 1970 for a wall clock read AS IF it were UTC: pure date math (H. Hinnant's days_from_civil).
+-- time() reads the fields in the PLAYER's zone and shifts a time inside the player's skipped spring-forward
+-- hour, so zone conversions use this instead (Codex, 2026-12-05).
+function TimeUtil:WallAsUtc(y, m, d, h, mi)
+    if not (y and m and d) then return nil end
+    local yy = (m <= 2) and (y - 1) or y
+    local era = math.floor(yy / 400)
+    local yoe = yy - era * 400
+    local mp = (m + 9) % 12
+    local doy = math.floor((153 * mp + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    return (era * 146097 + doe - 719468) * 86400 + (h or 0) * 3600 + (mi or 0) * 60
+end
+
 function TimeUtil:ServerEventToPlayerUnix(year, month, day, hour, minute, creator, eventKey)
-    local naive = time({year=year, month=month, day=day, hour=hour, min=minute or 0, sec=0})
-    if not naive then return nil end
-    -- time() applied the event date's local DST, so use the offset at that
-    -- moment (today's offset is an hour off across a DST change).
-    local playerOff = _getPlayerOffsetSec(naive)
+    -- The event's wall clock in its source zone -> the true UTC moment (same result as the old
+    -- time() + player offset form, without its error in the player's spring-forward hour).
+    local wall = self:WallAsUtc(year, month, day, hour, minute)
+    if not wall then return nil end
     local sourceOff = _resolveSourceOffset(year, month, day, creator, eventKey)
-    return naive + (playerOff - sourceOff)
+    return wall - sourceOff
+end
+
+-- True only for an event whose creator is on a realm in ANOTHER region (tz from RealmData).
+-- "REALM" = your own realm's measured time and "OVERRIDE" = a manual tz: neither is cross-region.
+-- (Until 2026-12-05 every own-realm event said "Cross-region: <your realm>", and on WoW Forever,
+-- where GetRealmName() is blank, "Cross-region:" with nothing after it.)
+function TimeUtil:IsCrossRegion(tzInfo)
+    if type(tzInfo) ~= "table" or tzInfo.region == "REALM" or tzInfo.region == "OVERRIDE" then
+        return false
+    end
+    if type(tzInfo.realm) ~= "string" or tzInfo.realm == "" then return false end
+    local home = VC.RealmData and VC.RealmData:GetDefaultRegion()
+    return tzInfo.region ~= nil and tzInfo.region ~= home
 end
 
 -- Get full TZ info for an event (region, abbr, offset, etc.)

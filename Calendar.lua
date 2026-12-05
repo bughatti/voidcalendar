@@ -88,7 +88,13 @@ local function CreateDayCell(parent)
                 table.insert(items, {
                     label = ("Paste '%s' here"):format(VC._copiedEvent.title or "event"),
                     callback = function()
-                        local d = cell._dayInfo
+                        -- "My time" days are local dates: paste on the server day that shows here
+                        local py, pm, pd = Calendar.PasteTarget(cell._dayInfo.year, cell._dayInfo.month, cell._dayInfo.day)
+                        if not py then
+                            print("|cff00c7ff[VoidCalendar]|r At that time of day the copy can't fall on this day in your time (a clock change). Nothing pasted.")
+                            return
+                        end
+                        local d = { year = py, month = pm, day = pd }
                         -- Offsets count from the month the calendar API is on (the one
                         -- being viewed), not from today.
                         local cur = C_Calendar.GetMonthInfo and C_Calendar.GetMonthInfo(0)
@@ -102,8 +108,12 @@ local function CreateDayCell(parent)
                         if C_Calendar.ContextMenuEventPaste then
                             pcall(C_Calendar.ContextMenuEventPaste, tgtOffset, d.day)
                         end
-                        print(("|cff00c7ff[VoidCalendar]|r Pasted '%s' to %04d-%02d-%02d"):format(
-                            VC._copiedEvent.title or "event", d.year, d.month, d.day))
+                        local box = cell._dayInfo
+                        local where = ("%04d-%02d-%02d"):format(box.year, box.month, box.day)
+                        if d.year ~= box.year or d.month ~= box.month or d.day ~= box.day then
+                            where = where .. (" (server date %04d-%02d-%02d)"):format(d.year, d.month, d.day)
+                        end
+                        print(("|cff00c7ff[VoidCalendar]|r Pasted '%s' to %s"):format(VC._copiedEvent.title or "event", where))
                         if VC.Calendar and VC.Calendar.Refresh then
                             C_Timer.After(1, function() VC.Calendar:Refresh() end)
                             C_Timer.After(3, function() VC.Calendar:Refresh() end)
@@ -172,6 +182,9 @@ local function CreateDayCell(parent)
                         end
                         VC._copiedEvent = {
                             title = e.title, monthOffset = m, day = d, eventIdx = idx,
+                            -- its server start, so "Paste here" on a "My time" day can find the server day
+                            startYear = e.startYear, startMonth = e.startMonth, startDay = e.startDay,
+                            startHour = e.startHour, startMin = e.startMin, creator = e.creator,
                         }
                         print(("|cff00c7ff[VoidCalendar]|r Copied '%s'. Right-click a day → Paste."):format(
                             e.title or "event"))
@@ -294,7 +307,7 @@ local function CreateDayCell(parent)
             local serverLbl = ("Server (%s):"):format(tzInfo.abbr)
             GameTooltip:AddDoubleLine(serverLbl, serverStr, 0.7, 0.7, 0.7, 1, 1, 1)
             GameTooltip:AddDoubleLine("Your local:", playerStr, 0, 0.78, 1, 1, 1, 0.6)
-            if tzInfo.realm and tzInfo.region ~= "US" and tzInfo.region ~= "OVERRIDE" then
+            if VC.TimeUtil:IsCrossRegion(tzInfo) then
                 GameTooltip:AddLine(("|cff9c9c9eCross-region: %s|r"):format(tzInfo.realm),
                     1, 1, 1, true)
             end
@@ -305,7 +318,9 @@ local function CreateDayCell(parent)
             local catLabels = {
                 blizzard   = "|cffff9933Blizzard Event|r",
                 pvp        = "|cffff3333PvP|r",
-                raidNormal = "|cff5599ffNormal Raid|r",
+                -- WoW Forever has no raid difficulties: its one "Raid" type lands here.
+                raidNormal = ((select(4, GetBuildInfo()) or 0) < 100000) and "|cff5599ffRaid|r"
+                             or "|cff5599ffNormal Raid|r",
                 raidHeroic = "|cffa655eeHeroic Raid|r",
                 raidMythic = "|cffff8226Mythic Raid|r",
                 mplus      = "|cff1ad9a6Mythic+|r",
@@ -728,6 +743,25 @@ function Calendar:Refresh()
         end
     end
     sigParts[#sigParts + 1] = tostring(VC:GetDB().hideBlizzEvents)
+    -- "My time" can pull an event over from the last day of the month before or the first
+    -- day of the month after (see the local-day buckets below): watch those days too.
+    local useLocal = VC:GetDB().primaryTimeIs == "local"
+    local prevInfo = useLocal and C_Calendar.GetMonthInfo(apiOffset - 1)
+    local edgeDays = {}
+    if useLocal then
+        if prevInfo and prevInfo.numDays then edgeDays[#edgeDays + 1] = { apiOffset - 1, prevInfo.numDays } end
+        edgeDays[#edgeDays + 1] = { apiOffset + 1, 1 }
+    end
+    for _, ed in ipairs(edgeDays) do
+        local n = (C_Calendar.GetNumDayEvents and C_Calendar.GetNumDayEvents(ed[1], ed[2])) or 0
+        sigParts[#sigParts + 1] = "e" .. ed[1] .. ":" .. n
+        for i = 1, n do
+            local e = C_Calendar.GetDayEvent(ed[1], ed[2], i)
+            local st = e and e.startTime or {}
+            sigParts[#sigParts + 1] = (e and e.title or "") .. "@" .. (st.hour or 0) .. ":" .. (st.minute or 0)
+        end
+    end
+    sigParts[#sigParts + 1] = tostring(useLocal)
     local sig = table.concat(sigParts, "|")
     if sig == Calendar._lastSig then
         _done()
@@ -759,10 +793,15 @@ function Calendar:Refresh()
     local firstWeekday = mInfo.firstWeekday or 1  -- 1=Sun ... 7=Sat
     local numDays = mInfo.numDays or 30
 
-    local today = VC.TimeUtil:GetCurrentServerCalendar() or {}
+    -- "My time" puts events on local dates, so today is the local today there too.
+    local today = useLocal and date("*t") or VC.TimeUtil:GetCurrentServerCalendar() or {}
     local todayY, todayM, todayD = today.year, today.month, today.day
     local cellMonth = mInfo.month
     local cellYear = mInfo.year
+
+    -- Events per box: with "My time" each event sits on ITS LOCAL DATE (Events:GetMonthBuckets).
+    -- Each entry keeps its own server day + API offset, so clicking it opens the right event.
+    local buckets = VC.Events:GetMonthBuckets(apiOffset)
 
     -- Fill cells
     for i = 1, 42 do
@@ -793,7 +832,7 @@ function Calendar:Refresh()
             end
 
             -- Events — optionally filter out Blizzard system events (holidays, lockouts)
-            local rawEvents = VC.Events:GetEvents(apiOffset, dayNumber) or {}
+            local rawEvents = buckets[dayNumber] or {}
             local events = {}
             local hideBlizz = VC:GetDB().hideBlizzEvents
             for _, e in ipairs(rawEvents) do
@@ -833,8 +872,10 @@ function Calendar:Refresh()
                     timeStr = timeStr:gsub(" ", "")  -- compact
                     row.label:SetText(string.format("|cffeeeeff%s|r %s", timeStr, ev.title))
                     row._eventData = ev
-                    row._monthOffset = apiOffset
-                    row._day = dayNumber
+                    -- the event's own server day / API month (a "My time" box can hold an
+                    -- event from the day before or after)
+                    row._monthOffset = ev._mo or apiOffset
+                    row._day = ev._sday or dayNumber
                     row:Show()
                 else
                     row:Hide()
@@ -960,6 +1001,36 @@ end
 -- handlers (left-click = the event, right-click = open / copy / edit / delete / time zone; hover = both times). They only
 -- read the row's _eventData / _monthOffset / _day, so they work on the hub's rows too. Nothing here changes this grid.
 ----------------------------------------------------------------------
+-- "Paste here" on a day box -> the SERVER date to paste on. A pasted event keeps its server time of day;
+-- with "My time" the box is a local date, so an event whose local day differs from its server day (12:00 AM
+-- server = 11 PM the day before, an hour behind) must be pasted one server day over to show in that box
+-- (Codex, 2026-12-05). Server time mode: the box date as it is.
+function Calendar.PasteTarget(year, month, day)
+    local ce = VC._copiedEvent
+    if not (ce and ce.startYear and VC:GetDB().primaryTimeIs == "local" and VC.TimeUtil) then
+        return year, month, day
+    end
+    -- Checked ON the destination day (a clock change between the copied day and this one can move the
+    -- shift; Codex 2026-12-05): try the box date, see which local day the copy would show on, correct.
+    local target = time({ year = year, month = month, day = day, hour = 12 })   -- noon: clear of DST gaps
+    local function diffOn(y, m, d)   -- days from where the copy would show to the box; nil = unknown
+        local u = VC.TimeUtil:ServerEventToPlayerUnix(y, m, d, ce.startHour or 0, ce.startMin or 0, ce.creator)
+        if not u then return nil end
+        local lt = date("*t", u)
+        return math.floor((target - time({ year = lt.year, month = lt.month, day = lt.day, hour = 12 })) / 86400 + 0.5)
+    end
+    local y, m, d = year, month, day
+    for _ = 1, 3 do
+        local diff = diffOn(y, m, d)
+        if diff == nil then return year, month, day end
+        if diff == 0 then return y, m, d end
+        local t = date("*t", time({ year = y, month = m, day = d + diff, hour = 12 }))
+        y, m, d = t.year, t.month, t.day
+    end
+    -- No server day shows the copy on this day (a clock change skips it at this time of day).
+    return nil
+end
+
 Calendar.Hub = {
     RowScripts = function()
         BuildFrame()

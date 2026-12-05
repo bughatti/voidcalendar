@@ -789,6 +789,20 @@ local function BuildFrame()
     title:SetPoint("LEFT", header, "LEFT", 10, 0)
     title:SetPoint("RIGHT", pluginRow, "LEFT", -8, 0)
 
+    -- With plugin buttons (VoidPug's "Open / Link Pug") the title can shrink to "Heroi..." (seen on
+    -- retail 2026-12-05): hover it for the whole title. Drags pass on to the window, so it still moves.
+    local titleHover = CreateFrame("Frame", nil, header)
+    titleHover:SetAllPoints(title)
+    titleHover:EnableMouse(true)
+    if frame.voidMove and frame.voidMove.attach then frame.voidMove.attach(titleHover) end   -- drag here = move (and keep) the window
+    titleHover:SetScript("OnEnter", function(self)
+        if not (title.IsTruncated and title:IsTruncated()) then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+        GameTooltip:SetText(title:GetText() or "", 1, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    titleHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
     -- Close on Esc
     table.insert(UISpecialFrames, "VoidCalendarEventDetail")
 
@@ -1002,10 +1016,11 @@ function EventDetail:Refresh()
     local hint = ""
     if tzInfo.region == "OVERRIDE" then
         hint = ("|cffff9933Override: %s|r"):format(tzInfo.abbr)
-    elseif tzInfo.realm and tzInfo.region ~= "US" then
+    elseif VC.TimeUtil:IsCrossRegion(tzInfo) then
         -- Cross-region event detected — highlight it
         hint = ("|cff9c9c9eCross-region: %s on %s|r"):format(tzInfo.displayName, tzInfo.realm)
-    elseif tzInfo.realm then
+    elseif tzInfo.region ~= "REALM" and type(tzInfo.realm) == "string" and tzInfo.realm ~= ""
+           and tzInfo.realm ~= GetRealmName() then
         -- Same-region but from a different realm — show realm name compactly
         hint = ("|cff6c6c7eRealm: %s|r"):format(tzInfo.realm)
     end
@@ -1640,14 +1655,30 @@ end
 ----------------------------------------------------------------------
 -- Open the EventCreate popup in EDIT mode, pre-filled with this event's data
 ----------------------------------------------------------------------
-function EventDetail:OpenEditor()
+function EventDetail:OpenEditor(tries)
     if not currentMonthOffset or not currentDay or not currentEventIdx then return end
-    -- Ensure the event is "open" in the API so EventSet* calls target it
-    if C_Calendar and C_Calendar.OpenEvent then
-        pcall(C_Calendar.OpenEvent, currentMonthOffset, currentDay, currentEventIdx)
-    end
-    local einfo = C_Calendar.GetEventInfo and C_Calendar.GetEventInfo()
+    tries = tries or 0
+    -- The event must be "open" in the API so EventSet* calls target it. OpenEvent is async:
+    -- re-opening the already-open event emptied GetEventInfo() for a moment, so the first
+    -- Edit click always said "Couldn't load event for editing" (seen 2026-12-05). Open it
+    -- only when it isn't the open one, then wait up to 2 s for its data.
+    local mo, d, i = currentMonthOffset, currentDay, currentEventIdx
+    local open = C_Calendar.GetEventIndex and C_Calendar.GetEventIndex()
+    local isOpen = (not C_Calendar.GetEventIndex)
+        or (open ~= nil and open.offsetMonths == mo and open.monthDay == d and open.eventIndex == i)
+    local einfo = isOpen and C_Calendar.GetEventInfo and C_Calendar.GetEventInfo()
     if not einfo then
+        if tries == 0 and not isOpen and C_Calendar.OpenEvent then
+            pcall(C_Calendar.OpenEvent, mo, d, i)
+        end
+        if tries < 10 then
+            C_Timer.After(0.2, function()
+                if currentMonthOffset == mo and currentDay == d and currentEventIdx == i then
+                    EventDetail:OpenEditor(tries + 1)
+                end
+            end)
+            return
+        end
         print("|cffff5555[VoidCalendar]|r Couldn't load event for editing.")
         return
     end

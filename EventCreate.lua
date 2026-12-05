@@ -206,6 +206,10 @@ end
 -- IMPORTANT: server storage offset comes from TimeUtil (the realm's measured
 -- offset), matching TimeUtil's display. This must stay consistent or
 -- create/edit and display will disagree.
+-- A wall clock read AS IF it were UTC (TimeUtil:WallAsUtc, pure date math): time() would read the fields
+-- in the PLAYER's zone and shift a time inside the player's skipped spring-forward hour (Codex, 2026-12-05).
+local function wallAsUtc(y, m, d, h, mi) return VC.TimeUtil:WallAsUtc(y, m, d, h, mi) end
+
 local function ConvertToServerClock(year, month, day, hour, minute, tzValue)
     local tzOffsetSec = tzOffsetForValue(tzValue, year, month, day, hour)
     if tzOffsetSec == nil then
@@ -213,16 +217,8 @@ local function ConvertToServerClock(year, month, day, hour, minute, tzValue)
         return hour, minute, year, month, day
     end
 
-    -- time({}) interprets the table as PLAYER local TZ (with the event date's DST).
-    local naive = time({year=year, month=month, day=day, hour=hour, min=minute, sec=0})
-
-    -- 1) Player's OS UTC offset ON THE EVENT DATE (e.g., -21600 for MDT) — must
-    --    match the DST time() just applied, not today's offset.
-    local zoneStr = date("%z", naive) or "+0000"
-    local sign = (zoneStr:sub(1, 1) == "-") and -1 or 1
-    local zh = tonumber(zoneStr:sub(2, 3)) or 0
-    local zm = tonumber(zoneStr:sub(4, 5)) or 0
-    local playerUtcOffsetSec = sign * (zh * 3600 + zm * 60)
+    -- 1) The input wall clock, read as UTC (no player time zone / DST involved).
+    local inputAsUtc = wallAsUtc(year, month, day, hour, minute)
 
     -- 2) Server's UTC offset — the same source TimeUtil displays with (manual
     --    override, else the measured realm offset for that date); Pacific
@@ -233,15 +229,42 @@ local function ConvertToServerClock(year, month, day, hour, minute, tzValue)
         serverUtcOffsetSec = isUsDst(year, month, day) and (-7 * 3600) or (-8 * 3600)
     end
 
-    -- 3) Compute the true UTC moment of the user's input.
-    --    To reinterpret naive as the user's chosen TZ, shift by (tzOffset - playerOffset).
-    local trueUtc = naive - (tzOffsetSec - playerUtcOffsetSec)
+    -- 3) The true UTC moment of the user's input: that wall clock in the chosen TZ.
+    local trueUtc = inputAsUtc - tzOffsetSec
 
     -- 4) Express trueUtc as server wall-clock by adding server's UTC offset.
     --    Then read components via date("!*t") (UTC mode) since we shifted manually.
     local serverWallUnix = trueUtc + serverUtcOffsetSec
     local sCal = date("!*t", serverWallUnix)
+    -- The realm's offset belongs to the SERVER date it lands on (what Edit reads back with), not the
+    -- typed date: re-read it there, or a realm DST day made Edit + unchanged Save move the event.
+    if VC.TimeUtil and not VC.TimeUtil._serverOffsetOverride and VC.TimeUtil.GetRealmOffsetOn then
+        local off2 = VC.TimeUtil:GetRealmOffsetOn(sCal.year, sCal.month, sCal.day)
+        if off2 and off2 ~= serverUtcOffsetSec then sCal = date("!*t", trueUtc + off2) end
+    end
     return sCal.hour, sCal.min, sCal.year, sCal.month, sCal.day
+end
+
+-- The inverse: a SERVER clock date/time -> the same moment on TZ X's wall clock. Edit fills the form
+-- with this for an event saved in another time zone ([VTZ:X] tag); filling in server time while X
+-- stayed selected made every unchanged Save convert again and move the event (Codex, 2026-12-05).
+-- Returns nil when X is "Server Time" (nothing to convert).
+local function ServerClockToTz(year, month, day, hour, minute, tzValue)
+    local tzOffsetSec = tzOffsetForValue(tzValue, year, month, day, hour)
+    if tzOffsetSec == nil then return nil end
+    local serverUtcOffsetSec = VC.TimeUtil and (VC.TimeUtil._serverOffsetOverride
+        or (VC.TimeUtil.GetRealmOffsetOn and VC.TimeUtil:GetRealmOffsetOn(year, month, day)))
+    if not serverUtcOffsetSec then
+        serverUtcOffsetSec = isUsDst(year, month, day) and (-7 * 3600) or (-8 * 3600)
+    end
+    -- the server wall clock read as UTC, minus the server's offset = the true UTC moment
+    local trueUtc = wallAsUtc(year, month, day, hour, minute) - serverUtcOffsetSec
+    local t = date("!*t", trueUtc + tzOffsetSec)
+    -- Save reads X's offset at X's own date/hour: use that one too, or a DST change between the server
+    -- day and X's day would make an unchanged Save move the event an hour (Codex, 2026-12-05).
+    local off2 = tzOffsetForValue(tzValue, t.year, t.month, t.day, t.hour)
+    if off2 and off2 ~= tzOffsetSec then t = date("!*t", trueUtc + off2) end
+    return t.hour, t.min, t.year, t.month, t.day
 end
 
 ----------------------------------------------------------------------
@@ -519,6 +542,7 @@ local function BuildFrame()
     sLbl:SetPoint("CENTER")
     sLbl:SetText("Create Event")
     sLbl:SetTextColor(1, 1, 1)
+    fields.submitLbl = sLbl
     submit:SetScript("OnClick", function() EventCreate:Submit() end)
     submit:SetScript("OnEnter", function(self) self:SetBackdropColor(0.15, 0.6, 0.25, 1) end)
     submit:SetScript("OnLeave", function(self) self:SetBackdropColor(0.1, 0.45, 0.2, 0.95) end)
@@ -623,10 +647,13 @@ function EventCreate:Submit()
             print("|cff00c7ff[VoidCalendar]|r That event moved in the calendar. Close this window and edit it again.")
             return
         end
-        if not alreadyOpen then
+        if not (alreadyOpen and einfo) then
             -- OpenEvent is async: setters now would hit a half-loaded (or another)
-            -- event. Open it and let the next Save do the edit.
-            if C_Calendar.OpenEvent then pcall(C_Calendar.OpenEvent, offset, t.calDay, t.eventIdx) end
+            -- event. Open it and let the next Save do the edit. (No automatic retry:
+            -- AddEvent / UpdateEvent need a real click; from a C_Timer they silently
+            -- do nothing, measured on WoW Forever 2026-12-05.) Rare since Reminders
+            -- stopped moving the calendar month, which closed the open event.
+            if not alreadyOpen and C_Calendar.OpenEvent then pcall(C_Calendar.OpenEvent, offset, t.calDay, t.eventIdx) end
             print("|cff00c7ff[VoidCalendar]|r Loading the event... click Save again in a moment.")
             return
         end
@@ -680,11 +707,17 @@ function EventCreate:Submit()
         blizType = ET.Dungeon
     elseif typeOpt.value == "pvp" then
         blizType = ET.PvP
+    elseif typeOpt.value == "guild" then
+        blizType = ET.Meeting   -- was saved as Other, so it came back as "Other" on Edit
     end
     if C_Calendar.EventSetType then C_Calendar.EventSetType(blizType) end
 
-    -- Save reminder for this event (uses event key based on server-time storage values)
-    if VC.Reminders and fields.reminder then
+    -- Save reminder for this event (uses event key based on server-time storage values).
+    -- Called only AFTER UpdateEvent/AddEvent: SetForEvent -> Reschedule walks the months with
+    -- C_Calendar.SetAbsMonth, which dropped the open event's unsaved changes, so every Edit
+    -- printed "Event updated" while the server kept the old event (measured 2026-12-05).
+    local function saveReminder()
+        if not (VC.Reminders and fields.reminder) then return end
         local opt = fields.reminder:GetSelected()
         local mins = opt and opt.value or 0
         local fakeEv = {
@@ -703,6 +736,7 @@ function EventCreate:Submit()
     if isEdit then
         if C_Calendar.UpdateEvent then
             C_Calendar.UpdateEvent()
+            saveReminder()
             print("|cff00c7ff[VoidCalendar]|r Event updated: " .. fullTitle .. " — Server "
                   .. ("%02d:%02d on %04d-%02d-%02d"):format(sHour, sMin, sYear, sMonth, sDay))
             currentEditTarget = nil
@@ -719,6 +753,7 @@ function EventCreate:Submit()
     else
         if C_Calendar.AddEvent then
             C_Calendar.AddEvent()
+            saveReminder()
             print("|cff00c7ff[VoidCalendar]|r Event created: " .. fullTitle .. " — Server "
                   .. ("%02d:%02d on %04d-%02d-%02d"):format(sHour, sMin, sYear, sMonth, sDay))
             EventCreate:Hide()
@@ -756,6 +791,7 @@ function EventCreate:Show(forDateTable, audience)
         }
         fields.headerTitle:SetText(titleByAudience[currentAudience] or "Create Event")
     end
+    if fields.submitLbl then fields.submitLbl:SetText("Create Event") end
     -- Pre-fill date if given
     if forDateTable then
         fields.date:SetText(("%04d-%02d-%02d"):format(forDateTable.year, forDateTable.month, forDateTable.day))
@@ -789,6 +825,7 @@ function EventCreate:ShowForEdit(ev)
     }
     -- Header
     if fields.headerTitle then fields.headerTitle:SetText("Edit Event") end
+    if fields.submitLbl then fields.submitLbl:SetText("Save") end
 
     -- Strip our own [VTZ:XXX] tag from description so editing doesn't double it
     local cleanDesc = (ev.description or ""):gsub("%s*%[VTZ:[^%]]+%]%s*", "")
@@ -804,7 +841,15 @@ function EventCreate:ShowForEdit(ev)
     -- Try to select the previously-used timezone. Untagged events were saved
     -- in server time — reset to it rather than keeping the last form's TZ.
     if fields.tz and fields.tz.SetSelectedByValue then
-        if not (prevTz and fields.tz:SetSelectedByValue(prevTz)) then
+        if prevTz and fields.tz:SetSelectedByValue(prevTz) then
+            -- Show the time in that zone, so an unchanged Save converts back to the same moment.
+            local h, mi, y, mo, d = ServerClockToTz(ev.year or 0, ev.month or 0, ev.day or 0,
+                ev.hour or 0, ev.minute or 0, prevTz)
+            if h then
+                fields.date:SetText(("%04d-%02d-%02d"):format(y, mo, d))
+                fields.time:SetText(("%02d:%02d"):format(h, mi))
+            end
+        else
             fields.tz:SetSelectedByValue("SERVER")
         end
     end
