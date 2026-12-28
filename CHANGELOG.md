@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.17] — 2026-12-28
+
+- **Resize any Void box: hold Ctrl + Alt and roll the mouse wheel over it.** It grows or shrinks around its middle, keeps its size and its spot after a reload, and comes back to the same place when you shrink it again next to the edge of the screen. The plain mouse wheel stays the camera's.
+- The calendar window resizes and keeps its size.
+- **The VoidHub window and its add-on list resize the same way.**
+
 ## [0.2.16] — 2026-12-05
 
 Every fix below was found by testing on WoW Forever and retail.

@@ -13,6 +13,7 @@
 local function dbg(fmt, ...) if VoidSpy and VoidSpy.Log then VoidSpy:Log("VoidCalendar", fmt, ...) end end
 
 local VC = VoidCalendar
+local _, ns = ...   -- ns.MoveSize (VoidMove.lua)
 local Calendar = VC:NewModule("Calendar")
 VC.Calendar = Calendar
 
@@ -366,6 +367,14 @@ local function BuildFrame()
     -- A saved position from a larger screen/UI scale could leave it half off-screen.
     frame:SetClampedToScreen(true)
     VC:CreateBackdrop(frame)
+
+    -- Ctrl + Alt + mouse wheel resizes it (12-27): before its saved spot, so that lands where it was
+    if ns.MoveSize then
+        ns.MoveSize(frame, { db = function() return VoidCalendarDB end, key = "calendar", onSized = function(self)
+            local point, _, relPoint, x, y = self:GetPoint()
+            VC:GetCharDB().pos = {point=point, relPoint=relPoint, x=x, y=y}
+        end })
+    end
 
     -- Position (saved per-character)
     local saved = VC:GetCharDB().pos
