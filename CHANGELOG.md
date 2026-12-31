@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 — 2026-12-31
+
+- **VoidCalendar is now part of VoidScout** (its Calendar part). Updating installs VoidScout; your data moves over by itself the first time it loads.
+- This version is a small stub: it runs nothing and only keeps your data until VoidScout has taken it over. Keep it until each character that used VoidCalendar has logged in once, then you can remove it.
+
 ## [0.2.18] — 2026-12-30
 
 - Thin borders and rounded edges no longer get cut off or vanish at some screen sizes, and every Void window has the same rounded Void look.

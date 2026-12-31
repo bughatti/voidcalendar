@@ -1,27 +1,10 @@
 ## Interface: 120105, 16001
-## Title: |cff00c7ffVoidCalendar|r
-## Notes: Void-themed calendar with per-player local-time conversion. Replaces Blizzard's calendar. Discord: https://discord.gg/7ZHmx7zMDh
+## Title: |cff00c7ffVoidCalendar|r |cff8c8c9e(moved into VoidScout)|r
+## Notes: Calendar is part of VoidScout now. This small file only keeps your calendar data (events, reminders, settings) until VoidScout has taken it over.
 ## Author: Vede
-## Version: 0.2.18
+## Version: 1.0.0
 ## SavedVariables: VoidCalendarDB, VoidCalendarLog
-## SavedVariablesPerCharacter: VoidCalendarCharDB, VoidHubCharDB
+## SavedVariablesPerCharacter: VoidCalendarCharDB
 ## IconTexture: Interface\Icons\INV_Misc_Note_03
-## OptionalDeps: VoidUI, Blizzard_Calendar
 
-VoidMove.lua
-CharSettings.lua
-Core.lua
-RealmData.lua
-TimeUtil.lua
-Events.lua
-EventStore.lua
-ContextMenu.lua
-Calendar.lua
-EventDetail.lua
-EventCreate.lua
-Hooks.lua
-Minimap.lua
-Reminders.lua
-Logger.lua
-VoidHubBundle.lua
-Libs\VoidHub\VoidHub.xml
+Stub.lua
